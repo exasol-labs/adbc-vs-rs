@@ -495,8 +495,10 @@ fn personal_stack_targets_drive_the_exasol_launcher() {
         "stack-up-exasol must ask the launcher whether the deployment exists: {exasol_only}"
     );
     assert!(
-        exasol_only.contains("exasol install local --auto-approve --deployment adbc-vs"),
-        "stack-up-exasol must install a missing deployment unattended: {exasol_only}"
+        exasol_only.contains(
+            "exasol install local --auto-approve --container-engine podman --deployment adbc-vs"
+        ),
+        "stack-up-exasol must install a missing deployment unattended on Podman: {exasol_only}"
     );
     assert!(
         exasol_only.contains("until exasol status --json --deployment adbc-vs"),
