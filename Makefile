@@ -240,14 +240,15 @@ EXASOL_WAIT_TIMEOUT ?= 300
 # only one of the two were tunable.
 POLL_INTERVAL ?= 5
 
-# Under `personal`, readiness is the launcher's own status: the deployment's
+# Under `personal`, the engine is pinned to Podman: launcher 2.5+ prefers Docker,
+# which needs Engine 29+. Readiness is the launcher's own status: the deployment's
 # password lives only in its secrets.json, so no recipe line can carry it.
 .PHONY: stack-up-exasol
 stack-up-exasol:
 ifeq ($(EXASOL_TARGET),personal)
 	if exasol info --json --deployment $(EXASOL_PERSONAL_DEPLOYMENT) \
 		| jq -e '.deploymentState == "not_initialized"' >/dev/null; then \
-		exasol install local --auto-approve --deployment $(EXASOL_PERSONAL_DEPLOYMENT); \
+		exasol install local --auto-approve --container-engine podman --deployment $(EXASOL_PERSONAL_DEPLOYMENT); \
 	else \
 		exasol start --deployment $(EXASOL_PERSONAL_DEPLOYMENT); \
 	fi
