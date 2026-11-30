@@ -20,6 +20,8 @@ A virtual schema needs two things:
 | `BUCKETFS_CONNECTION` | No | The `CONNECTION` object that holds the BucketFS write credential. This replaces `ADBC_VS_BUCKETFS` |
 | `DRIVER_PATH` | No | The path of a driver library that you installed yourself. This turns off the automatic install |
 
+`adbc-vs-rs` rejects every other property. The error names each unknown property and lists the supported ones. This also applies to `ALTER VIRTUAL SCHEMA ... SET`. A virtual schema that an earlier release created can carry an unknown property. To remove it, set it to an empty string, for example `ALTER VIRTUAL SCHEMA PGVS SET SCHEMA_NAME = ''`.
+
 If you change a property later, use `ALTER VIRTUAL SCHEMA ... SET`. To read the source metadata again, use `ALTER VIRTUAL SCHEMA ... REFRESH`.
 
 ## Table and column names

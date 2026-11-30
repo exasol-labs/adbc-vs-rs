@@ -647,3 +647,135 @@ fn unrenderable_fragment_named_in_error() {
         );
     }
 }
+
+/// `vs-adapter/virtual-schema-properties`: an unknown property fails creation
+/// before any `CONNECTION` is resolved. This context resolves none, so any
+/// other error would mean the check ran too late.
+#[test]
+fn unknown_property_fails_create_before_any_connection() {
+    let mut ctx = FakeCtx::new();
+    let request = create_request(json!({
+        "DRIVER": "postgresql",
+        "CONNECTION_NAME": "PG_CONNECTION",
+        "TABLE_FILTER": "sentinel-value-t",
+        "SCHEMA_NAME": "sentinel-value-s",
+    }));
+
+    let error = adapter_call(&mut ctx, &request)
+        .expect_err("an unknown property must fail the statement")
+        .to_string();
+
+    for expected in [
+        "SCHEMA_NAME",
+        "TABLE_FILTER",
+        "DRIVER",
+        "CONNECTION_NAME",
+        "BUCKETFS_CONNECTION",
+        "DRIVER_PATH",
+    ] {
+        assert!(
+            error.contains(expected),
+            "the error must name `{expected}`: {error}"
+        );
+    }
+    assert!(
+        !error.contains("sentinel-value"),
+        "the error must echo no property value, since one may be a credential: {error}"
+    );
+    assert!(
+        !error.contains("PG_CONNECTION"),
+        "no CONNECTION may be resolved before the check: {error}"
+    );
+
+    let missing_driver = adapter_call(
+        &mut FakeCtx::new(),
+        &create_request(json!({ "SCHEMA_NAME": "finance" })),
+    )
+    .expect_err("a statement with an unknown property and no DRIVER must fail")
+    .to_string();
+    assert!(
+        missing_driver.contains("SCHEMA_NAME") && !missing_driver.contains("missing required"),
+        "the unknown property must be reported before the missing one: {missing_driver}"
+    );
+
+    let empty_value = adapter_call(
+        &mut FakeCtx::new(),
+        &create_request(json!({
+            "DRIVER": "postgresql",
+            "CONNECTION_NAME": "PG_CONNECTION",
+            "SCHEMA_NAME": "",
+        })),
+    )
+    .expect_err("this context resolves no CONNECTION")
+    .to_string();
+    assert!(
+        !empty_value.contains("SCHEMA_NAME"),
+        "an unknown property with an empty value must read as absent: {empty_value}"
+    );
+}
+
+fn set_properties_request(current: serde_json::Value, changed: serde_json::Value) -> String {
+    json!({
+        "type": "setProperties",
+        "schemaMetadataInfo": { "properties": current },
+        "properties": changed,
+    })
+    .to_string()
+}
+
+#[test]
+fn unknown_property_fails_set_properties_before_any_connection() {
+    let request = set_properties_request(
+        json!({ "DRIVER": "postgresql", "CONNECTION_NAME": "PG_CONNECTION" }),
+        json!({ "SCHEMA_NAME": "finance" }),
+    );
+
+    let error = adapter_call(&mut FakeCtx::new(), &request)
+        .expect_err("setting an unknown property must fail")
+        .to_string();
+
+    assert!(
+        error.contains("SCHEMA_NAME") && error.contains("DRIVER_PATH"),
+        "the error must name the unknown property and the supported set: {error}"
+    );
+    assert!(
+        !error.contains("PG_CONNECTION"),
+        "no CONNECTION may be resolved before the check: {error}"
+    );
+}
+
+/// A schema an earlier release created may already carry an unknown property.
+/// Only the properties a statement sets are checked, so later requests reach
+/// the CONNECTION, which this context does not resolve.
+#[test]
+fn recorded_unknown_property_fails_no_later_request() {
+    let recorded = json!({
+        "DRIVER": "postgresql",
+        "CONNECTION_NAME": "PG_CONNECTION",
+        "SCHEMA_NAME": "finance",
+    });
+    let refresh = json!({
+        "type": "refresh",
+        "schemaMetadataInfo": { "properties": recorded },
+    })
+    .to_string();
+    let set_supported = set_properties_request(
+        recorded.clone(),
+        json!({ "CONNECTION_NAME": "PG_CONNECTION" }),
+    );
+    let clear_unknown = set_properties_request(recorded.clone(), json!({ "SCHEMA_NAME": "" }));
+
+    for (request_type, request) in [
+        ("refresh", refresh),
+        ("setProperties", set_supported),
+        ("setProperties clearing SCHEMA_NAME", clear_unknown),
+    ] {
+        let error = adapter_call(&mut FakeCtx::new(), &request)
+            .expect_err("this context resolves no CONNECTION")
+            .to_string();
+        assert!(
+            error.contains("PG_CONNECTION"),
+            "{request_type} must reach the CONNECTION, not fail for the recorded property: {error}"
+        );
+    }
+}
