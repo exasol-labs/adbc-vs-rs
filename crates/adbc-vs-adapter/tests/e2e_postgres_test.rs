@@ -2984,3 +2984,70 @@ fn scalar_function_declared_types_stay_in_the_declarable_set() {
 fn upper_over_a_non_ascii_letter_follows_the_source() {
     scalars().upper_follows_the_source("ß");
 }
+
+/// `vs-adapter/virtual-schema-properties`: Exasol folds the unquoted
+/// `schema_name` to `SCHEMA_NAME` and `driver` to `DRIVER`, so only the first is
+/// unknown. A failed `ALTER ... SET` leaves the schema as it was.
+#[test]
+fn unknown_property_fails_create_and_set_properties() {
+    const CREATE_SCHEMA: &str = "PGUNKNOWN_CREATE";
+    const ALTER_SCHEMA: &str = "PGUNKNOWN_ALTER";
+    let stack = stack::shared();
+    let library = schema::recorded_driver_path(&stack.exasol, VIRTUAL_SCHEMA);
+    schema::drop_virtual_schema(&stack.exasol, CREATE_SCHEMA);
+
+    let create_error = stack.exasol.execute_expecting_failure(&format!(
+        "CREATE VIRTUAL SCHEMA {CREATE_SCHEMA} USING ADBC_VS.ADBC_ADAPTER WITH \
+         driver = 'postgresql' CONNECTION_NAME = {} DRIVER_PATH = {} schema_name = 'finance'",
+        schema::quote_literal(stack::POSTGRES_CONNECTION),
+        schema::quote_literal(&library)
+    ));
+
+    schema::create_virtual_schema_through(
+        &stack.exasol,
+        schema::supplied_driver_spec(
+            ALTER_SCHEMA,
+            Driver::Postgres,
+            stack::POSTGRES_CONNECTION,
+            &library,
+        ),
+    );
+    let tables_before = table_names(ALTER_SCHEMA);
+    let alter_error = stack.exasol.execute_expecting_failure(&format!(
+        "ALTER VIRTUAL SCHEMA {ALTER_SCHEMA} SET SCHEMA_NAME = 'finance'"
+    ));
+    let tables_after = table_names(ALTER_SCHEMA);
+    let recorded = stack.exasol.query_scalar(&format!(
+        "SELECT PROPERTY_NAME FROM SYS.EXA_ALL_VIRTUAL_SCHEMA_PROPERTIES \
+         WHERE SCHEMA_NAME = '{ALTER_SCHEMA}' AND PROPERTY_NAME = 'SCHEMA_NAME'"
+    ));
+    schema::drop_virtual_schema(&stack.exasol, ALTER_SCHEMA);
+
+    for (statement, error) in [("CREATE", &create_error), ("ALTER ... SET", &alter_error)] {
+        assert!(
+            error.contains("SCHEMA_NAME") && error.contains("BUCKETFS_CONNECTION"),
+            "{statement} must name the unknown property and the supported set: {error}"
+        );
+        // The harness error repeats the SQL text, so only the adapter's own message is checked.
+        let adapter_message = error
+            .split_once("UDF error:")
+            .map_or(error.as_str(), |(_, message)| message);
+        assert!(
+            !adapter_message.contains("finance"),
+            "{statement} must echo no property value: {error}"
+        );
+    }
+    assert!(
+        !create_error.contains("unsupported properties DRIVER"),
+        "the unquoted `driver` must match DRIVER: {create_error}"
+    );
+    assert!(
+        !tables_before.is_empty(),
+        "the schema exposes the source tables"
+    );
+    assert_eq!(
+        tables_before, tables_after,
+        "a failed SET must keep the tables"
+    );
+    assert_eq!(recorded, None, "a failed SET must record no SCHEMA_NAME");
+}

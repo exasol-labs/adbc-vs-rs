@@ -70,6 +70,17 @@ pub const DEFAULT_BUCKETFS_CONNECTION: &str = "ADBC_VS_BUCKETFS";
 /// created.
 const CONNECTION_PROPERTY: &str = "CONNECTION_NAME";
 
+const DRIVER_PROPERTY: &str = "DRIVER";
+
+/// Every property a statement may set. Anything else is refused rather than
+/// ignored, because an ignored property silently exposes the wrong tables.
+const SUPPORTED_PROPERTIES: [&str; 4] = [
+    DRIVER_PROPERTY,
+    CONNECTION_PROPERTY,
+    BUCKETFS_CONNECTION_PROPERTY,
+    DRIVER_PATH_PROPERTY,
+];
+
 /// Why self-install through the reserved connection could not run at all,
 /// which is the only thing that reaches the default driver location.
 ///
@@ -102,6 +113,9 @@ const UNRESOLVED_CONNECTION_SENTENCE: &str = "That reserved connection did not r
 #[derive(Debug)]
 pub enum SchemaError {
     MissingProperty(&'static str),
+    /// Names only, sorted: a property value may be a credential copied from
+    /// another adapter's definition.
+    UnknownProperties(Vec<String>),
     UnsupportedDriver(UnsupportedDriver),
     ConnectionResolution {
         name: String,
@@ -147,6 +161,12 @@ impl fmt::Display for SchemaError {
             Self::MissingProperty(name) => write!(
                 f,
                 "the CREATE VIRTUAL SCHEMA statement is missing required property `{name}`"
+            ),
+            Self::UnknownProperties(names) => write!(
+                f,
+                "the statement sets unsupported properties {}; adbc-vs supports only {}",
+                names.join(", "),
+                SUPPORTED_PROPERTIES.join(", ")
             ),
             Self::UnsupportedDriver(error) => write!(f, "{error}"),
             Self::ConnectionResolution { name, cause } => {
@@ -254,6 +274,7 @@ pub fn create_virtual_schema(
     ctx: &mut dyn UdfContext,
     request: &Value,
 ) -> Result<Value, SchemaError> {
+    reject_unknown_properties(request.pointer("/schemaMetadataInfo/properties"))?;
     let (notes, tables) = discover(ctx, request)?;
     Ok(schema_response("createVirtualSchema", notes, tables))
 }
@@ -272,7 +293,11 @@ pub fn refresh(ctx: &mut dyn UdfContext, request: &Value) -> Result<Value, Schem
 /// Builds the response to a `setProperties` request: the same discovery
 /// pipeline as `createVirtualSchema`, over the properties the request now
 /// carries.
+///
+/// Only the properties the statement sets are checked: a schema an earlier
+/// release created may already carry an unknown one, and must stay alterable.
 pub fn set_properties(ctx: &mut dyn UdfContext, request: &Value) -> Result<Value, SchemaError> {
+    reject_unknown_properties(request.get("properties"))?;
     let (notes, tables) = discover(ctx, request)?;
     Ok(schema_response("setProperties", notes, tables))
 }
@@ -600,6 +625,29 @@ fn read_properties(request: &Value) -> serde_json::Map<String, Value> {
     properties
 }
 
+/// Fails when `properties` sets a name outside [`SUPPORTED_PROPERTIES`].
+///
+/// Names match exactly as Exasol passes them, which is upper case for an
+/// unquoted name. An empty or null value reads as absent, as everywhere else.
+fn reject_unknown_properties(properties: Option<&Value>) -> Result<(), SchemaError> {
+    let mut unknown: Vec<String> = properties
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(name, value)| {
+            !SUPPORTED_PROPERTIES.contains(&name.as_str())
+                && !value.is_null()
+                && value.as_str() != Some("")
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    unknown.sort();
+    Err(SchemaError::UnknownProperties(unknown))
+}
+
 /// A property the statement may carry, absent when it does not.
 ///
 /// A property set to the empty string reads as absent: Exasol carries no way to
@@ -629,7 +677,8 @@ fn required_property<'a>(
 /// library to load, which dialect renders its pushdowns — so it is resolved to
 /// an identity once, here, rather than re-read as a string at each of them.
 fn resolve_driver(properties: &serde_json::Map<String, Value>) -> Result<Driver, SchemaError> {
-    Driver::parse(required_property(properties, "DRIVER")?).map_err(SchemaError::UnsupportedDriver)
+    Driver::parse(required_property(properties, DRIVER_PROPERTY)?)
+        .map_err(SchemaError::UnsupportedDriver)
 }
 
 fn resolve_connection(
